@@ -45,12 +45,17 @@ class _SemanticChecker(HTMLParser):
 
 class UIDesignEngine(Skill):
     name = "ui_design"
-    version = "1.0.0"
+    version = "1.1.0"
     category = "engineering"
-    description = "Validates HTML for accessibility, semantics, and responsiveness"
+    description = "Validates HTML/CSS for accessibility, semantics, and multi-screen responsiveness"
 
     VIEWPORT_PATTERN = re.compile(
         r'<meta[^>]*name=["\']viewport["\'][^>]*content=["\'][^"\']*width=device-width[^"\']*["\']',
+        re.I,
+    )
+
+    ZOOM_DISABLED_PATTERN = re.compile(
+        r'<meta[^>]*name=["\']viewport["\'][^>]*content=["\'][^"\']*(user-scalable\s*=\s*(no|0)|maximum-scale\s*=\s*1(\.0)?)[^"\']*["\']',
         re.I,
     )
 
@@ -60,6 +65,10 @@ class UIDesignEngine(Skill):
     )
 
     MEDIA_QUERY_PATTERN = re.compile(r"@media\s*\([^)]*\)", re.I)
+    CONTAINER_QUERY_PATTERN = re.compile(r"@container\s*\([^)]*\)", re.I)
+    FIXED_LARGE_WIDTH_PATTERN = re.compile(r"(?<![a-z-])width\s*:\s*([6-9]\d{2}|[1-9]\d{3,})px", re.I)
+    VH_ONLY_PATTERN = re.compile(r"\b100vh\b", re.I)
+    DVH_PATTERN = re.compile(r"\b100dvh\b", re.I)
 
     def run(self, context: Context) -> SkillResult:
         html = context.get("html", "")
@@ -116,6 +125,13 @@ class UIDesignEngine(Skill):
                     "message": "Missing responsive viewport meta tag",
                 })
 
+            if self.ZOOM_DISABLED_PATTERN.search(html):
+                findings.append({
+                    "type": "responsive.zoom_disabled",
+                    "severity": "high",
+                    "message": "Viewport disables user zoom (user-scalable=no or maximum-scale=1)",
+                })
+
             if not self.RESPONSIVE_CLASS_PATTERN.search(html):
                 findings.append({
                     "type": "responsive.no_responsive_classes",
@@ -125,11 +141,26 @@ class UIDesignEngine(Skill):
 
         if css:
             media_count = len(self.MEDIA_QUERY_PATTERN.findall(css))
-            if media_count == 0:
+            container_count = len(self.CONTAINER_QUERY_PATTERN.findall(css))
+            if media_count == 0 and container_count == 0:
                 findings.append({
                     "type": "responsive.no_media_queries",
                     "severity": "high",
-                    "message": "No media queries in CSS",
+                    "message": "No media queries or container queries in CSS",
+                })
+
+            if self.FIXED_LARGE_WIDTH_PATTERN.search(css):
+                findings.append({
+                    "type": "responsive.fixed_large_width",
+                    "severity": "medium",
+                    "message": "Fixed width >= 600px detected; prefer max-width + width: 100% to prevent mobile overflow",
+                })
+
+            if self.VH_ONLY_PATTERN.search(css) and not self.DVH_PATTERN.search(css):
+                findings.append({
+                    "type": "responsive.vh_without_dvh",
+                    "severity": "low",
+                    "message": "Uses 100vh without 100dvh fallback (may clip under mobile browser bars)",
                 })
 
         by_severity: Dict[str, int] = {"high": 0, "medium": 0, "low": 0}

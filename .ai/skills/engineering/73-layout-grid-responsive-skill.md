@@ -12,6 +12,18 @@ Projetar layouts responsivos robustos usando **CSS Grid**, **Flexbox**, **Contai
 - Sistema de grid e escala de espaçamento padronizada
 - Componentes responsivos orientados a container (`@container`) e área de toque acessível (`>= 44x44px`)
 
+## Matriz de Breakpoints Multi-Tela (Todos os Dispositivos)
+
+| Faixa | Dispositivos Alvo | Colunas / Layout | Cuidados Específicos |
+| :--- | :--- | :--- | :--- |
+| **`280px–359px`** | Foldables fechados, smartwatches/mini | 1 coluna | Sem padding excessivo (`12px`), zero overflow horizontal, texto fluido |
+| **`360px–479px`** | Smartphones (portrait) | 1 coluna | Bottom nav / drawer, touch targets `>= 44×44px`, usar `100dvh` em vez de `100vh`, `env(safe-area-inset-*)` |
+| **`480px–639px`** | Smartphones grandes / landscape | 1–2 colunas | Atenção à altura curta em landscape (evitar headers fixos altos) |
+| **`640px–1023px`** | Tablets (portrait/landscape) | 2–8 colunas | Sidebar colapsável, Container Queries (`@container`) nos cards |
+| **`1024px–1439px`** | Notebooks / Desktops | 12 colunas | Sidebar fixa + área principal, hover states completos |
+| **`1440px–1919px`** | Monitores Full HD | 12 colunas (`max-width: 1440px`) | Limitar largura de texto (`60ch–72ch`) para conforto visual |
+| **`>= 1920px`** | Ultrawide, 2K, 4K e TVs | Container centralizado (`max-width: 1600px`) | Evitar esticar tabelas/textos ponta a ponta; aumentar escala tipográfica em TV (`10-foot UI`) |
+
 ## Regras de Layout & Espaçamento
 - **Escala Base 4px/8px:** Todos os paddings, margins e gaps devem ser múltiplos de `4px` (`4, 8, 12, 16, 24, 32, 48, 64`).
 - **Grid para 2D, Flexbox para 1D:** Usar CSS Grid para macro-layout e cards alinhados; Flexbox para barras de navegação, botões e alinhamento linear.

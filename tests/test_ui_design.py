@@ -79,6 +79,18 @@ class TestUIDesignEngine(unittest.TestCase):
         result = UIDesignEngine().run(Context())
         self.assertEqual(result.status, SkillStatus.SKIPPED)
 
+    def test_detects_zoom_disabled_and_fixed_width_and_vh(self):
+        html = '<html><head><meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no"></head><body><h1>T</h1></body></html>'
+        css = "@container (min-width: 400px) { .box { width: 1200px; height: 100vh; } }"
+        ctx = Context()
+        ctx.set("html", html)
+        ctx.set("css", css)
+        types = [f["type"] for f in UIDesignEngine().run(ctx).output["findings"]]
+        self.assertIn("responsive.zoom_disabled", types)
+        self.assertIn("responsive.fixed_large_width", types)
+        self.assertIn("responsive.vh_without_dvh", types)
+        self.assertNotIn("responsive.no_media_queries", types)
+
 
 if __name__ == "__main__":
     unittest.main()
