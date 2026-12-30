@@ -1,6 +1,6 @@
 # OWASP API Security Skill
 
-**Versão:** 1.0.0 | **Status:** Oficial | **Categoria:** Governance
+**Versão:** 2.0.0 | **Status:** Oficial | **Categoria:** Governance
 
 ## Capacidade
 Garantir que APIs REST, GraphQL e RPC sejam projetadas, implementadas e auditadas contra o **OWASP API Security Top 10 (2023)**, prevenindo falhas de autorização em nível de objeto (BOLA/IDOR), função (BFLA), propriedade (BOPLA / Mass Assignment), consumo irrestrito de recursos, SSRF e exposição indevida de inventário.
@@ -103,6 +103,94 @@ def list_orders(repo, current_user, page: int = 1, page_size: int = 20) -> dict:
     )
     return {"items": items, "page": safe_page, "page_size": safe_size, "total": total}
 ```
+
+## Checklist Completo de Implementação e Auditoria
+
+### Camada de Autorização e Identidade (API1, API2, API5)
+- [ ] **Ownership em Toda Query:** Todas as queries de leitura, atualização e exclusão filtram explicitamente por `tenant_id` e/ou `owner_id` derivados exclusivamente do token validado (nunca de headers ou body).
+- [ ] **Deny-by-Default Global:** Middleware ou policy engine rejeita por padrão (`403 Forbidden`) qualquer rota sem decorator/política de autorização explícita.
+- [ ] **Validação Rigorosa de JWT:** Verificar `alg` em allowlist fixa (`RS256`/`EdDSA`), `iss`, `aud`, `exp`, `nbf` e revogação (`jti` / token version) em operações sensíveis.
+- [ ] **Separação de Privilégios (BFLA):** Endpoints administrativos (`/admin/*`, `DELETE`, `PATCH` de status) validam scopes/roles distintos e exigem MFA ou reautenticação recente.
+
+### Camada de Dados e Payloads (API3, API8)
+- [ ] **DTOs Estritos de Entrada (Allowlist):** Schemas Pydantic/Zod/JSON Schema configurados com `extra="forbid"` (ou strip explícito), bloqueando mass assignment de campos como `role`, `is_admin`, `tenant_id` e `plan`.
+- [ ] **DTOs Estritos de Saída:** Respostas serializam apenas campos permitidos; modelos ORM nunca são retornados diretamente.
+- [ ] **CORS e Headers Hardened:** `Access-Control-Allow-Origin` com lista explícita de origens confiáveis; respostas de erro seguem RFC 7807 sem stack traces, queries SQL ou versões internas.
+
+### Camada de Recursos, Fluxos e Integrações (API4, API6, API7, API9, API10)
+- [ ] **Limites de Consumo:** Paginação com teto rígido (`page_size <= 100`), limite de tamanho de body (`Content-Length`), timeouts de upstream e limite de profundidade/complexidade em GraphQL.
+- [ ] **Proteção de Fluxos Sensíveis:** Endpoints de checkout, cupons, convites e reset de senha possuem rate limit comportamental, `Idempotency-Key` e proteção contra enumeração.
+- [ ] **Defesa Contra SSRF:** Qualquer URL fornecida pelo usuário valida esquema (`https`), resolve DNS antes da requisição e bloqueia ranges privados/link-local (`127.0.0.0/8`, `10.0.0.0/8`, `169.254.169.254`, `::1`, `fc00::/7`).
+- [ ] **Inventário e Depreciação:** Todas as rotas ativas constam na especificação OpenAPI versionada; versões antigas usam headers `Deprecation`/`Sunset` e têm data de desligamento.
+- [ ] **Consumo Seguro de Terceiros:** Respostas de APIs externas são validadas por schema estrito, com timeout, circuit breaker e sanitização antes de persistência.
+
+## Antes vs Depois (Inseguro vs Sênior)
+
+### ❌ Antes (Vulnerável a BOLA, Mass Assignment e Vazamento de Campos)
+```python
+@app.patch("/api/v1/orders/{order_id}")
+def update_order(order_id: int, payload: dict, current_user=Depends(get_user)):
+    # API1 (BOLA): busca apenas por ID sequencial sem validar tenant/dono
+    order = db.query(Order).filter(Order.id == order_id).first()
+    # API3 (BOPLA): mass assignment permite alterar status="paid" ou discount=100
+    for key, value in payload.items():
+        setattr(order, key, value)
+    db.commit()
+    # API3 (Vazamento): retorna objeto ORM inteiro (inclui internal_cost, fraud_score)
+    return order.__dict__
+```
+
+### ✅ Depois (Sênior — Isolamento Multi-Tenant, DTO Allowlist e Resposta Controlada)
+```python
+from pydantic import BaseModel, ConfigDict, Field
+
+class UpdateOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shipping_address: str = Field(min_length=5, max_length=200)
+    delivery_notes: str | None = Field(default=None, max_length=300)
+
+@app.patch("/api/v2/orders/{order_id}")
+def update_order(order_id: str, req: UpdateOrderRequest, current_user=Depends(require_scope("orders:write"))):
+    # API1: filtro obrigatório por tenant_id e owner_id na própria query
+    order = db.query(Order).filter(
+        Order.id == order_id,
+        Order.tenant_id == current_user.tenant_id,
+        Order.customer_id == current_user.id,
+    ).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    order.shipping_address = req.shipping_address.strip()
+    order.delivery_notes = req.delivery_notes.strip() if req.delivery_notes else None
+    db.commit()
+    return {"id": order.id, "status": order.status, "shipping_address": order.shipping_address}
+```
+
+## Casos Reais e Cenários de Produção
+
+### Cenário 1: Vazamento Cross-Tenant via BOLA em Endpoint de Exportação Assíncrona
+- **Sintoma:** Um cliente B2B reportou que ao alterar o parâmetro `export_id` na rota `GET /api/v1/exports/{export_id}/download`, conseguiu baixar relatórios financeiros de outra empresa.
+- **Causa Raiz:** O endpoint de criação (`POST /exports`) validava `tenant_id`, mas o endpoint de download confiava que o `export_id` era "difícil de adivinhar" e omitiu a checagem de ownership ao gerar a URL assinada do S3.
+- **Resolução:**
+  1. Adicionada cláusula obrigatória `WHERE id = :export_id AND tenant_id = :tenant_id` na camada de repositório (impossibilitando query sem tenant).
+  2. Migrados IDs sequenciais para UUIDv4/ULID e reduzido TTL das presigned URLs para 60 segundos.
+  3. Criado teste de regressão automatizado (`test_cross_tenant_export_download_returns_404`) no CI.
+
+### Cenário 2: Indisponibilidade (DoS) por GraphQL Batching e Deep Nesting (API4)
+- **Sintoma:** Picos súbitos de CPU (100%) e OOMKill nos pods da API sem aumento proporcional no número de requisições HTTP registradas pelo rate limiter de borda.
+- **Causa Raiz:** Um único `POST /graphql` enviava um array com 50 queries em batch, cada uma com 8 níveis de aninhamento (`user -> orders -> items -> product -> reviews -> author...`), gerando mais de 40.000 queries SQL (N+1) por request.
+- **Resolução:**
+  1. Habilitados `max_depth=5`, `max_complexity=250` e desabilitado query batching arbitrário (máximo 5 operações por request).
+  2. Implementado DataLoader para eliminar N+1 e rate limiting baseado em custo de query (query cost) no API Gateway.
+  3. Introduzidas Persisted Queries (allowlist de hashes) para clientes oficiais em produção.
+
+## Edge Cases e Armadilhas Críticas
+1. **Diferença entre `403` e `404` (Oracle de Existência):** Retornar `403` quando o objeto existe em outro tenant e `404` quando não existe permite enumerar IDs válidos. Para recursos multi-tenant, retorne `404 Not Found` consistentemente quando o registro não pertence ao tenant atual.
+2. **SSRF via Redirect HTTP e DNS Rebinding (API7):** Validar a URL inicial não basta se o servidor externo responder `302 Found` para `http://169.254.169.254/latest/meta-data/` ou usar DNS com TTL=0 que alterna para IP interno. Desabilite redirects automáticos (`allow_redirects=False`) e valide o IP resolvido no próprio socket/transport.
+3. **HTTP Parameter Pollution (HPP) e Method Override:** Proxies e frameworks podem aceitar `?user_id=1&user_id=2` (WAF lê o primeiro, app lê o último) ou headers `X-HTTP-Method-Override: DELETE` que burlam regras de BFLA no gateway. Rejeite parâmetros duplicados e desative method override.
+4. **Shadow/Zombie APIs em Staging e Versões Antigas (API9):** Endpoints `/v1/legacy` ou `/internal/debug` esquecidos atrás do mesmo ingress frequentemente não têm o novo middleware de autenticação. Exija inventário automatizado comparando rotas registradas no runtime contra o OpenAPI oficial.
+5. **Race Condition em Fluxos de Negócio (API6):** Aplicar um cupom de uso único ou sacar saldo com 20 requisições simultâneas pode burlar checagens `if not used:` sem lock. Use `SELECT ... FOR UPDATE`, constraints `UNIQUE` no banco e `Idempotency-Key` atômica.
+6. **Vazamento em Respostas de Erro de Validação:** Bibliotecas de validação podem ecoar o payload inteiro ou revelar nomes de colunas/enums internos. Sanitize mensagens de erro de schema antes de enviá-las ao cliente.
 
 ## Métricas de Sucesso
 - 100% dos endpoints com testes automatizados de BOLA (acesso cruzado entre tenants/usuários retorna `403`/`404`)

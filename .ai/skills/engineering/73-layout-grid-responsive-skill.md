@@ -1,6 +1,6 @@
 # Layout, Grid Systems & Responsive Design Skill
 
-**Versão:** 1.0.0 | **Status:** Oficial | **Categoria:** Engineering
+**Versão:** 2.0.0 | **Status:** Oficial | **Categoria:** Engineering
 
 ## Capacidade
 Projetar layouts responsivos robustos usando **CSS Grid**, **Flexbox**, **Container Queries (`@container`)**, escala de espaçamento de **4px/8px**, *Bento Grids* e arquitetura *Mobile-First* que se adapta sem quebras de `320px` até monitores ultrawide.
@@ -71,6 +71,104 @@ Projetar layouts responsivos robustos usando **CSS Grid**, **Flexbox**, **Contai
   }
 }
 ```
+
+## Checklist Completo de Implementação e Auditoria
+
+### Fase 1: Macro-Layout & Mobile-First
+- [ ] Estruturar CSS em abordagem *Mobile-First* (regras base para `320px–479px`, expandindo via `@media (min-width: ...)`).
+- [ ] Definir escala de espaçamento estrita de `4px/8px` via tokens (`--space-1: 0.25rem` até `--space-16: 4rem`).
+- [ ] Usar `100dvh` (com fallback `100vh`) em vez de `100vh` puro em telas full-height mobile para não cortar conteúdo sob a barra de endereço.
+- [ ] Aplicar `env(safe-area-inset-top/bottom/left/right)` em headers fixos, bottom navs e modais para dispositivos com notch/Dynamic Island.
+
+### Fase 2: Grid, Flexbox & Container Queries
+- [ ] Usar CSS Grid para layouts bidimensionais (páginas, dashboards, Bento Grids) e Flexbox para alinhamentos unidimensionais (navbars, grupos de botões).
+- [ ] Aplicar `minmax(min(100%, 280px), 1fr)` em grids auto-responsivos para evitar overflow em viewports menores que o mínimo da coluna.
+- [ ] Usar `@container` (`container-type: inline-size`) em componentes reutilizáveis (cards, widgets, filtros) para que se adaptem ao container pai, não apenas à viewport.
+- [ ] Limitar containers principais em telas ultrawide (`max-width: 1440px` ou `1600px; margin-inline: auto`) e blocos de texto (`max-width: 68ch`).
+
+### Fase 3: Interação, Stacking & Auditoria Multi-Viewport
+- [ ] Garantir alvos de toque mínimos de `44×44px` em botões, links de menu, checkboxes e ícones clicáveis no mobile (WCAG 2.5.5).
+- [ ] Gerenciar todas as camadas via tokens de `z-index` (`--z-dropdown`, `--z-sticky`, `--z-modal`, `--z-toast`) e `isolation: isolate` em componentes complexos.
+- [ ] Garantir que tabelas largas em mobile tenham wrapper com `overflow-x: auto` (ou modo card empilhado) sem causar scroll horizontal na `<body>`.
+- [ ] Auditar visualmente em 5 viewports obrigatórias: `320px`, `375px`, `768px`, `1280px` e `1920px` confirmando `document.documentElement.scrollWidth <= window.innerWidth`.
+
+## Antes vs Depois (Ruim vs Sênior)
+
+### ❌ Ruim (Larguras fixas, `100vh` quebrado no iOS e `z-index` caótico)
+```css
+.page-shell {
+  width: 1200px; /* Gera scroll horizontal em qualquer tela < 1200px */
+  height: 100vh; /* Barra do Safari iOS corta o rodapé */
+  display: flex;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(4, 300px); /* Estoura em tablet e mobile */
+  gap: 17px; /* Fora da escala 4/8px */
+}
+
+.dropdown-menu {
+  z-index: 999999; /* Guerra de z-index */
+}
+```
+
+### ✅ Sênior (Fluido, Safe-Area, Container Queries e Tokens de Z-Index)
+```css
+:root {
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --z-sticky: 200;
+  --z-dropdown: 300;
+  --z-modal: 400;
+}
+
+.page-shell {
+  width: 100%;
+  max-width: 90rem; /* 1440px */
+  margin-inline: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-inline: clamp(1rem, 3vw, 2rem);
+  padding-bottom: max(var(--space-6), env(safe-area-inset-bottom));
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: var(--space-6);
+}
+
+.card-slot {
+  container-type: inline-size;
+}
+
+.dropdown-menu {
+  position: absolute;
+  z-index: var(--z-dropdown);
+}
+```
+
+## Casos Reais e Cenários de Produção
+
+### Cenário 1: Botão de Checkout Cortado no Safari iOS (Bug do `100vh`)
+- **Sintoma:** Usuários de iPhone reportavam que o botão fixo "Finalizar Pedido" no rodapé de um drawer full-screen ficava parcialmente oculto atrás da barra de navegação do Safari, derrubando a conversão mobile em 18%.
+- **Causa Raiz:** O drawer usava `height: 100vh`, que no Safari iOS calcula a altura considerando a barra de endereço recolhida, empurrando os últimos ~70px para fora da área visível inicial, além de não considerar o `safe-area-inset-bottom` (home indicator).
+- **Resolução:** Substituição de `height: 100vh` por `height: 100dvh` (Dynamic Viewport Height) e adição de `padding-bottom: calc(1rem + env(safe-area-inset-bottom))` no footer do drawer.
+
+### Cenário 2: Card Quebrado Quando Reutilizado na Sidebar
+- **Sintoma:** Um componente `<ProductCard />` estilizado com `@media (min-width: 1024px)` exibia layout horizontal de 2 colunas perfeitamente na área principal, mas ficava esmagado e ilegível quando inserido na sidebar de `300px` em telas desktop (`1440px`).
+- **Causa Raiz:** Media Queries consultam a largura da **viewport inteira** (`1440px`), ignorando que o container onde o card estava montado tinha apenas `300px`.
+- **Resolução:** Adição de `container-type: inline-size` no wrapper do card e substituição da `@media (min-width: 1024px)` por `@container (min-width: 420px)`. O mesmo componente passou a renderizar empilhado na sidebar e horizontal na área principal automaticamente.
+
+## Edge Cases e Armadilhas Críticas
+
+1. **Filho de Grid/Flex Estourando o Container (`min-width: auto`):** Por padrão, itens dentro de CSS Grid ou Flexbox têm `min-width: auto`, impedindo que encolham abaixo do tamanho de um `<pre>`, URL longa ou tabela interna, gerando overflow horizontal. **Solução:** Aplicar `min-width: 0` nos filhos de Grid/Flex que contêm conteúdo truncável ou rolável.
+2. **`overflow: hidden` Quebrando `position: sticky`:** Se qualquer ancestral de um elemento `position: sticky` tiver `overflow: hidden`, `auto` ou `scroll`, o sticky deixa de funcionar silenciosamente. **Solução:** Usar `overflow-x: clip` em vez de `overflow-x: hidden` nos containers ancestrais.
+3. **Scroll Horizontal Causado por `100vw` no Windows:** No Windows, a scrollbar vertical clássica ocupa ~15px; usar `width: 100vw` inclui a largura da scrollbar e cria uma scrollbar horizontal indesejada. **Solução:** Usar `width: 100%` em vez de `100vw`.
+4. **Layout Shift ao Abrir/Fechar Modais (Desaparecimento da Scrollbar):** Travar o scroll do `body` ao abrir um modal remove a scrollbar vertical e desloca toda a página 15px para a direita. **Solução:** Aplicar `scrollbar-gutter: stable` no `html` para reservar o espaço da scrollbar de forma consistente.
+5. **Stacking Context Acidental:** Propriedades como `transform`, `opacity < 1`, `filter` ou `backdrop-filter` criam um novo *stacking context*, prendendo dropdowns/tooltips internos abaixo de elementos irmãos mesmo com `z-index: 9999`. **Solução:** Renderizar overlays/popovers via Portal no topo do DOM (ou usar a *Top Layer* nativa com `<dialog>` / Popover API).
+6. **Orientação Landscape em Smartphones:** Em `667×375px` (iPhone deitado), um header fixo de `80px` + banner de cookies ocupa quase metade da altura útil. **Solução:** Usar `@media (max-height: 500px)` para compactar headers fixos ou torná-los estáticos em telas de baixa altura.
 
 ## Métricas de Sucesso
 - 0 overflows horizontais em `320px`, `375px`, `768px`, `1280px`, `1920px`

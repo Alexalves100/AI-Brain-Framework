@@ -1,6 +1,6 @@
 # Supply Chain & SBOM Security Skill
 
-**Versão:** 1.0.0 | **Status:** Oficial | **Categoria:** Governance
+**Versão:** 2.0.0 | **Status:** Oficial | **Categoria:** Governance
 
 ## Capacidade
 Proteger toda a cadeia de suprimentos de software (Software Supply Chain) desde a escolha de dependências até o build e distribuição de artefatos, implementando **SBOM (Software Bill of Materials)**, **SCA (Software Composition Analysis)**, pinning por hash, verificação de proveniência (**SLSA**) e prevenção contra ataques de *typosquatting* e *dependency confusion*.
@@ -84,6 +84,100 @@ jobs:
 requests==2.32.3 \
     --hash=sha256:70761cfe03c773ceb22aa2f671b4757976145175cdfca038c02654d061d6dcc6
 ```
+
+## Checklist Completo de Implementação e Auditoria
+
+### Camada de Dependências e Lockfiles
+- [ ] **Lockfile Determinístico Versionado:** `uv.lock`, `poetry.lock`, `package-lock.json` ou `requirements.lock` commitado e validado no CI com instalação estrita (`--frozen`, `--require-hashes`, `npm ci`).
+- [ ] **SCA Bloqueante no CI:** `pip-audit`, `osv-scanner` ou `trivy fs` executando em todo PR e falhando o build para CVEs `CRITICAL`/`HIGH` com fix disponível.
+- [ ] **Proteção contra Dependency Confusion:** Pacotes internos usam namespace escopado (`@org/*`) e registries privados configurados com prioridade/isolamento explícito (sem fallback silencioso para PyPI/npm público).
+- [ ] **Auditoria de Licenças:** Verificação automatizada de licenças (SPDX) bloqueando copyleft restritivo (`AGPL`, `GPL`) em código proprietário sem aprovação jurídica.
+
+### Camada de CI/CD e Build Pipeline
+- [ ] **Pinning de Actions por Commit SHA:** 100% das GitHub Actions de terceiros referenciadas por SHA de 40 caracteres com comentário de versão (`# v4.2.2`).
+- [ ] **Permissões Mínimas no Workflow:** Bloco `permissions: {}` no topo do workflow, concedendo escopos específicos apenas no job que precisa (ex.: `id-token: write` somente no job de assinatura).
+- [ ] **Zero Scripts Remotos Não Verificados:** Proibido `curl ... | bash`; ferramentas de CI são baixadas com verificação de checksum SHA-256 ou via imagem de container pinada por digest.
+- [ ] **Build Hermético e Efêmero:** Builds de release executam em runners efêmeros isolados, sem reutilizar cache de workspace de PRs externos.
+
+### Camada de Artefatos, SBOM e Proveniência
+- [ ] **Geração Automática de SBOM:** Cada release gera SBOM em formato CycloneDX ou SPDX JSON contendo dependências diretas e transitivas.
+- [ ] **Assinatura e Proveniência (SLSA):** Artefatos, wheels e imagens OCI assinados via Sigstore/Cosign (OIDC keyless) com atestado de proveniência SLSA Level 2+.
+- [ ] **Gestão de Exceções (VEX):** Vulnerabilidades sem patch ou não exploráveis no contexto possuem documento VEX/exceção com justificativa técnica e data de expiração.
+
+## Antes vs Depois (Inseguro vs Sênior)
+
+### ❌ Antes (Vulnerável a Tag Hijacking, Dependências Mutáveis e Permissões Excessivas)
+```yaml
+name: Release
+on: [push]
+# Sem bloco permissions -> herda write-all em vários repositórios
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - uses: some-org/setup-tool@v2 # Tag mutável pode ser sobrescrita
+      - run: |
+          curl -sSL https://get.example.com/install.sh | bash
+          pip install -r requirements.txt # Sem hashes, sem lockfile
+```
+
+### ✅ Depois (Sênior — Least Privilege, SHA Pinning, Hashes e SBOM + Proveniência)
+```yaml
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions: {} # Deny-by-default global
+
+jobs:
+  build-and-attest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Instalar dependências determinísticas com hashes
+        run: pip install --require-hashes --no-deps -r requirements.lock
+      - name: Auditoria SCA (OSV / pip-audit)
+        run: pip-audit --strict --desc
+      - name: Gerar SBOM CycloneDX
+        run: cyclonedx-py environment --of JSON -o sbom-cyclonedx.json
+      - name: Gerar atestado de proveniência SLSA
+        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
+        with:
+          subject-path: "dist/*"
+```
+
+## Casos Reais e Cenários de Produção
+
+### Cenário 1: Comprometimento de GitHub Action via Tag Mutável (Estilo `tj-actions`)
+- **Sintoma:** Alertas de egress inesperado no runner de CI e vazamento de secrets de ambiente nos logs de build após uma atualização silenciosa de uma action de terceiros.
+- **Causa Raiz:** O workflow referenciava `uses: vendor/action@v3`. O atacante comprometeu o repositório upstream e moveu a tag `v3` para um commit malicioso que lia `/proc/self/environ` e imprimia secrets em base64 nos logs.
+- **Resolução:**
+  1. Rotacionados imediatamente todos os secrets expostos no repositório e na organização.
+  2. Migradas todas as actions para commit SHA completo com Renovate/Dependabot configurado para abrir PRs revisáveis.
+  3. Habilitado bloqueio de egress no CI (`step-security/harden-runner`) e `persist-credentials: false` no `actions/checkout`.
+
+### Cenário 2: Dependency Confusion em Pacote Interno Python
+- **Sintoma:** Durante um build de staging, um script pós-instalação (`setup.py`) de um pacote interno começou a enviar variáveis de ambiente para um domínio externo.
+- **Causa Raiz:** O `pip` estava configurado com `--extra-index-url` apontando para o registry privado, mas o nome `company-auth-utils` não estava reservado no PyPI público. Um atacante publicou `company-auth-utils==99.0.0` no PyPI público, e o `pip` escolheu a versão maior.
+- **Resolução:**
+  1. Substituído `--extra-index-url` por proxy/registry privado único (`--index-url`) com política de bloqueio de namespaces internos (`company-*`).
+  2. Adotado `uv.lock` com verificação de hashes SHA-256 obrigatória (`--require-hashes`).
+  3. Reservados os nomes de pacotes internos nos registries públicos quando aplicável.
+
+## Edge Cases e Armadilhas Críticas
+1. **Dependências Transitivas Ocultas:** Atualizar apenas dependências diretas deixa CVEs em subdependências. O SCA e o SBOM devem inspecionar o grafo completo resolvido no lockfile/ambiente final.
+2. **Instalação via `setup.py` / `postinstall` Malicioso:** Mesmo antes de importar o pacote, `pip install` (sdist) e `npm install` executam código arbitrário. Prefira wheels pré-compiladas (`--only-binary=:all:`) e `npm ci --ignore-scripts` quando possível.
+3. **Cache Poisoning no GitHub Actions:** Workflows `pull_request_target` que compartilham cache com `main` permitem que um PR externo envenene artefatos ou dependências cacheadas. Nunca use `pull_request_target` com checkout de código não confiável.
+4. **SBOM Gerado na Etapa Errada:** Gerar SBOM a partir do `pyproject.toml` em vez do ambiente/imagem final omite bibliotecas de sistema (`openssl`, `glibc`) e versões exatas instaladas. Gere o SBOM a partir do artefato/imagem construída.
+5. **Falsos Positivos e Fadiga de Alertas:** Ignorar todos os alertas de SCA porque "essa função não é chamada" cria pontos cegos. Use VEX (Vulnerability Exploitability eXchange) ou análise de alcançabilidade (*reachability*) com expiração curta.
+6. **Pinning de Actions Transitivas:** Uma action pinada por SHA pode invocar internamente outra action por tag ou baixar um binário via `curl` sem checksum. Audite o `action.yml` das actions críticas e prefira actions oficiais ou vendored.
 
 ## Métricas de Sucesso
 - 100% das releases acompanhadas de SBOM válido (CycloneDX/SPDX)
