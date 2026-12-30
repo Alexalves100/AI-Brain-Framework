@@ -93,7 +93,7 @@ class MCPToolRegistry:
             },
             {
                 "name": "security_scan",
-                "description": "Audits source code against security vulnerabilities (SQL Injection, XSS, eval, hardcoded secrets, weak hash).",
+                "description": "Audits source code and IaC/config against security vulnerabilities (SQLi, XSS, Command Injection, Unsafe Deserialization, SSRF/Metadata, Path Traversal, TLS verify=False, Wildcard CORS, Privileged Containers, IAM Wildcards, Hardcoded Secrets, Weak Hash) with CWE IDs and remediation guidance.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
