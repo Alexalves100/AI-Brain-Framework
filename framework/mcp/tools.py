@@ -4,6 +4,7 @@ Version: 1.0.0
 """
 
 from typing import Any, Callable, Dict, List
+import json
 
 from ..analyzers.code_smells import CodeSmellDetector
 from ..analyzers.complexity_analyzer import ComplexityAnalyzer
@@ -283,6 +284,32 @@ class MCPToolRegistry:
                     "required": ["schema_name", "properties"],
                 },
             },
+            {
+                "name": "audit_openapi_security",
+                "description": "Audits an OpenAPI 3.x specification (JSON object or string) against OWASP API Top 10 (unauthenticated routes, unbounded pagination, exposed sensitive fields, insecure HTTP servers).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "spec": {
+                            "description": "OpenAPI 3.x specification as a JSON object or JSON string",
+                        },
+                    },
+                    "required": ["spec"],
+                },
+            },
+            {
+                "name": "verify_mcp_config",
+                "description": "Audits an MCP server configuration (mcp.json object or string) for Rug Pull risks (unpinned npx/uvx), hardcoded secrets in env, and Tool Poisoning patterns.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "config": {
+                            "description": "MCP configuration (mcpServers) as a JSON object or JSON string",
+                        },
+                    },
+                    "required": ["config"],
+                },
+            },
         ]
 
     def execute_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -300,6 +327,8 @@ class MCPToolRegistry:
             "frontend_component_scaffold": self._handle_frontend_component_scaffold,
             "frontend_a11y_audit": self._handle_frontend_a11y_audit,
             "generate_typed_api_client": self._handle_generate_typed_api_client,
+            "audit_openapi_security": self._handle_audit_openapi_security,
+            "verify_mcp_config": self._handle_verify_mcp_config,
         }
 
 
@@ -450,6 +479,18 @@ class MCPToolRegistry:
         ctx.set("required_fields", required_fields)
         res = self.fullstack_ui_engine.run(ctx)
         return res.output
+
+    def _handle_audit_openapi_security(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        spec = args.get("spec", {})
+        if isinstance(spec, str):
+            spec = json.loads(spec)
+        return self.security_engine.audit_openapi_security(spec)
+
+    def _handle_verify_mcp_config(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        config = args.get("config", {})
+        if isinstance(config, str):
+            config = json.loads(config)
+        return self.security_engine.verify_mcp_config(config)
 
 
 

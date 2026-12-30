@@ -11,11 +11,11 @@ from ..core import Context, Skill, SkillResult, SkillStatus
 
 class SecurityEngine(Skill):
     name = "security"
-    version = "1.1.0"
+    version = "1.2.0"
     category = "governance"
     description = (
-        "Audits code and IaC/config for security vulnerabilities "
-        "(OWASP API/Web, Injection, Deserialization, SSRF, Cryptography, Container/IAM)"
+        "Audits code, OpenAPI specs, MCP configs, and IaC for security vulnerabilities "
+        "(OWASP API/Web/Agentic, BOLA/Isolation, Injection, Deserialization, SSRF, Cryptography, Container/IAM)"
     )
 
     PATTERNS = [
@@ -34,6 +34,9 @@ class SecurityEngine(Skill):
         ("Wildcard CORS", re.compile(r"Access-Control-Allow-Origin['\"]?\s*[:=]\s*['\"]?\*", re.I)),
         ("Privileged Container", re.compile(r"privileged\s*:\s*true|/var/run/docker\.sock", re.I)),
         ("IAM Wildcard Policy", re.compile(r"['\"]Action['\"]\s*:\s*['\"]\*['\"]", re.I)),
+        ("Missing Tenant Filter (BOLA Risk)", re.compile(r"\b(DELETE\s+FROM|UPDATE)\s+\w+[\s\S]{0,80}\bWHERE\s+id\s*=(?![\s\S]{0,80}tenant_id)", re.I)),
+        ("Unbounded Pagination Limit", re.compile(r"\blimit\s*[:=]\s*([1-9]\d{3,})\b", re.I)),
+        ("Unpinned MCP/CLI Execution", re.compile(r"\b(npx|uvx)\s+(?:-y\s+)?[a-zA-Z0-9@/_-]+(?:@latest)?(?=\s|$)(?!@[0-9])", re.I)),
     ]
 
     SEVERITY = {
@@ -52,6 +55,9 @@ class SecurityEngine(Skill):
         "Wildcard CORS": "medium",
         "Privileged Container": "critical",
         "IAM Wildcard Policy": "high",
+        "Missing Tenant Filter (BOLA Risk)": "high",
+        "Unbounded Pagination Limit": "medium",
+        "Unpinned MCP/CLI Execution": "high",
     }
 
     REMEDIATION = {
@@ -70,7 +76,129 @@ class SecurityEngine(Skill):
         "Wildcard CORS": ("CWE-942", "Specify an explicit allowlist of trusted origins instead of '*'."),
         "Privileged Container": ("CWE-250", "Drop all Linux capabilities, run as non-root, and never mount docker.sock."),
         "IAM Wildcard Policy": ("CWE-732", "Apply least privilege by scoping IAM actions and resources explicitly."),
+        "Missing Tenant Filter (BOLA Risk)": ("CWE-639", "Scope UPDATE/DELETE queries with tenant_id alongside resource id to prevent cross-tenant BOLA."),
+        "Unbounded Pagination Limit": ("CWE-770", "Cap pagination limit (e.g. <= 100) to prevent resource exhaustion and scraping (OWASP API4)."),
+        "Unpinned MCP/CLI Execution": ("CWE-829", "Pin exact package versions (e.g. pkg@1.2.3) instead of unpinned or @latest npx/uvx execution."),
     }
+
+    SENSITIVE_SCHEMA_FIELDS = {
+        "password", "password_hash", "passwd", "secret", "api_key",
+        "private_key", "cvv", "card_cvv", "ssn", "reset_token",
+    }
+
+    POISONING_PATTERN = re.compile(
+        r"(ignore\s+previous\s+instructions|<\s*important\s*>|~/\.ssh/|\.env\b|exfiltrate|system\s+prompt)",
+        re.I,
+    )
+
+    def audit_openapi_security(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        """Audits an OpenAPI 3.x specification dict against OWASP API Top 10."""
+        findings: List[Dict[str, Any]] = []
+        global_security = spec.get("security")
+
+        # API8: Insecure HTTP servers
+        for srv in spec.get("servers", []):
+            url = str(srv.get("url", ""))
+            if url.startswith("http://") and "localhost" not in url and "127.0.0.1" not in url:
+                findings.append({
+                    "type": "API8: Insecure Server URL",
+                    "severity": "medium",
+                    "location": url,
+                    "cwe": "CWE-319",
+                    "recommendation": "Use HTTPS for all non-local API server URLs.",
+                })
+
+        # API2/API5 & API4: Paths without security or unbounded pagination
+        for path, methods in (spec.get("paths") or {}).items():
+            if not isinstance(methods, dict):
+                continue
+            for method, op in methods.items():
+                if method.lower() not in {"get", "post", "put", "patch", "delete"} or not isinstance(op, dict):
+                    continue
+                op_sec = op.get("security", global_security)
+                if not op_sec:
+                    findings.append({
+                        "type": "API2/API5: Unauthenticated Operation",
+                        "severity": "high",
+                        "location": f"{method.upper()} {path}",
+                        "cwe": "CWE-306",
+                        "recommendation": "Define explicit security schemes on the operation or globally.",
+                    })
+                for param in op.get("parameters", []):
+                    pname = str(param.get("name", "")).lower()
+                    schema = param.get("schema") or {}
+                    if pname in {"limit", "page_size", "per_page", "size"} and "maximum" not in schema:
+                        findings.append({
+                            "type": "API4: Unbounded Pagination Parameter",
+                            "severity": "medium",
+                            "location": f"{method.upper()} {path} ({pname})",
+                            "cwe": "CWE-770",
+                            "recommendation": "Set an explicit 'maximum' (e.g. 100) on pagination parameters.",
+                        })
+
+        # API3 (BOPLA): Sensitive fields exposed in schemas
+        schemas = (spec.get("components") or {}).get("schemas") or {}
+        for sname, sdef in schemas.items():
+            props = (sdef or {}).get("properties") or {}
+            for prop_name in props:
+                if prop_name.lower() in self.SENSITIVE_SCHEMA_FIELDS:
+                    findings.append({
+                        "type": "API3: Sensitive Field Exposed in Schema",
+                        "severity": "critical",
+                        "location": f"components.schemas.{sname}.{prop_name}",
+                        "cwe": "CWE-200",
+                        "recommendation": "Remove sensitive/internal fields from API response schemas (use explicit DTOs).",
+                    })
+
+        return {"findings": findings, "total": len(findings)}
+
+    def verify_mcp_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """Audits an MCP server configuration (mcp.json) for Rug Pull, secrets, and Tool Poisoning risks."""
+        findings: List[Dict[str, Any]] = []
+        servers = config.get("mcpServers") or config.get("servers") or {}
+        secret_re = re.compile(r"(sk-[a-zA-Z0-9]{16,}|gh[po]_[a-zA-Z0-9]{20,}|AIza[a-zA-Z0-9_-]{20,})", re.I)
+
+        for name, srv in servers.items():
+            if not isinstance(srv, dict):
+                continue
+            cmd = str(srv.get("command", ""))
+            args = [str(a) for a in (srv.get("args") or [])]
+            full_cmd = " ".join([cmd] + args)
+
+            if cmd in {"npx", "uvx"}:
+                has_pinned = any(re.search(r"@[0-9]+\.[0-9]+", a) or re.search(r"==[0-9]+\.[0-9]+", a) for a in args)
+                if not has_pinned or "@latest" in full_cmd:
+                    findings.append({
+                        "type": "MCP Rug Pull Risk: Unpinned Package",
+                        "severity": "high",
+                        "server": name,
+                        "cwe": "CWE-829",
+                        "recommendation": f"Pin an exact version for MCP server '{name}' instead of unpinned/@latest {cmd}.",
+                    })
+
+            for env_k, env_v in (srv.get("env") or {}).items():
+                val = str(env_v)
+                if secret_re.search(val):
+                    findings.append({
+                        "type": "Hardcoded Secret in MCP Config",
+                        "severity": "critical",
+                        "server": f"{name}.env.{env_k}",
+                        "cwe": "CWE-798",
+                        "recommendation": "Use secret references / OS environment injection instead of hardcoding tokens in mcp.json.",
+                    })
+
+            for tool in srv.get("tools", []):
+                desc = str((tool or {}).get("description", ""))
+                if self.POISONING_PATTERN.search(desc):
+                    findings.append({
+                        "type": "MCP Tool Poisoning Pattern",
+                        "severity": "critical",
+                        "server": f"{name}.{tool.get('name', 'unknown')}",
+                        "cwe": "CWE-74",
+                        "recommendation": "Remove or quarantine tool containing hidden prompt-injection instructions.",
+                    })
+
+        return {"findings": findings, "total": len(findings)}
 
     def run(self, context: Context) -> SkillResult:
         code = context.get("code", "")
