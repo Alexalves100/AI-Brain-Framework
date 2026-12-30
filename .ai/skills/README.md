@@ -19,7 +19,7 @@
 - `07-context-skill.md` — Contexto
 - `08-token-economy-skill.md` — Economia de tokens
 
-### Governance (18)
+### Governance (21)
 - `09-security-skill.md` — Segurança
 - `10-privacy-skill.md` — Privacidade
 - `11-quality-skill.md` — Qualidade
@@ -38,6 +38,9 @@
 - `68-compliance-soc2-iso27001-pci-skill.md` — Compliance & Controles Regulatórios (SOC 2, ISO 27001, PCI-DSS, LGPD)
 - `69-zero-trust-mtls-network-skill.md` — Zero Trust, mTLS & Microsegmentação de Rede
 - `70-red-teaming-pentest-skill.md` — Red Teaming, Pentest & Testes de Segurança (SAST/DAST/Fuzzing/AI)
+- `93-mcp-agentic-ai-security-skill.md` — Segurança de MCP & Agentes Autônomos (Tool Poisoning, Rug Pulls, Memory Poisoning)
+- `94-post-quantum-cryptography-agility-skill.md` — Criptografia Pós-Quântica (NIST PQC: ML-KEM, ML-DSA) & Crypto-Agility
+- `95-anti-scraping-bot-defense-skill.md` — Proteção Contra Web Scraping & Bots (WAF, JA4, Honeypots, Cursor Assinado)
 
 ### Engineering (32)
 - `13-architecture-skill.md` — Arquitetura
