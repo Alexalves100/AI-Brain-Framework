@@ -39,7 +39,7 @@
 - `69-zero-trust-mtls-network-skill.md` — Zero Trust, mTLS & Microsegmentação de Rede
 - `70-red-teaming-pentest-skill.md` — Red Teaming, Pentest & Testes de Segurança (SAST/DAST/Fuzzing/AI)
 
-### Engineering (29)
+### Engineering (32)
 - `13-architecture-skill.md` — Arquitetura
 - `14-database-skill.md` — Banco de dados
 - `15-api-skill.md` — APIs
@@ -69,6 +69,9 @@
 - `87-finetuning-lora-dpo-skill.md` — Fine-Tuning, SFT, LoRA/QLoRA & Alinhamento (DPO)
 - `88-model-weights-quantization-serving-skill.md` — Pesos de Modelos, Quantização (FP8/AWQ/GGUF) & Serving (vLLM)
 - `89-rag-pageindex-retrieval-skill.md` — RAG Híbrido & PageIndex (Indexação Hierárquica em Árvore)
+- `90-digital-signature-pki-icp-skill.md` — Assinatura Digital com Certificado (X.509, A1/A3, ICP-Brasil, PAdES, TSA, HITL)
+- `91-vision-ocr-document-patterns-skill.md` — Visão, OCR Estruturado, Leitura de Documentos & Padrões (VLM + Validação Determinística)
+- `92-generative-video-agent-pipeline-skill.md` — Pipeline de Agentes de Geração de Vídeo (Storyboard, QA, C2PA & Controle de Custo)
 
 ### Delivery (4)
 - `18-implementation-skill.md` — Implementação
